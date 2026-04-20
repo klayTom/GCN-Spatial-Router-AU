@@ -1,0 +1,18 @@
+{
+  "checkpoint_dir": "/root/autodl-tmp/fineface-main/fineface_spatial_id_ours/checkpoint-20000",
+  "pretrained_model_name_or_path": "Manojb/stable-diffusion-2-1-base",
+  "num_prompts": 15,
+  "num_inference_steps": 50,
+  "guidance_scale": 7.5,
+  "au_scale": 1.0,
+  "individual": {
+    "num_samples": 900,
+    "au_mse_mean": 1.0632884849759716,
+    "clip_i_mean": 0.9125984513097339
+  },
+  "combination": {
+    "num_samples": 750,
+    "au_mse_mean": null,
+    "clip_i_mean": 0.9046434818108876
+  }
+}
