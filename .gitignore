@@ -1,0 +1,99 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+conda-env/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets.*
+config.local.*
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Logs
+logs/
+log/
+*.log
+tensorboard/
+events.out.tfevents.*
+
+# Training outputs
+runs/
+outputs/
+results/
+experiments/
+checkpoints/
+weights/
+models/
+saved_models/
+wandb/
+mlruns/
+
+# Model files / large artifacts
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+*.onnx
+*.h5
+*.pkl
+*.pickle
+*.joblib
+
+# Data
+data/
+dataset/
+datasets/
+raw_data/
+processed_data/
+*.csv
+*.tsv
+*.jsonl
+*.npy
+*.npz
+*.mat
+
+# Keep placeholder docs if needed
+!data/README.md
+!datasets/README.md
+
+# Build / package
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Coverage
+.coverage
+htmlcov/
+
+# Temporary files
+tmp/
+temp/
+.cache/
+*.tmp
+*.bak

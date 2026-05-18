@@ -644,7 +644,7 @@ def main():
         else:
             raise ValueError("xformers is not available. Make sure it is installed correctly")
         
-    au_encoder = AUEncoder().cuda().requires_grad_(True)
+    au_encoder = AUEncoder(clip_dim=unet.config.cross_attention_dim).cuda().requires_grad_(True)
     au_encoder.train()
     
     from itertools import chain
@@ -780,6 +780,9 @@ def main():
         else:
             accelerator.print(f"Resuming from checkpoint {path}")
             accelerator.load_state(os.path.join(args.output_dir, path))
+            encoder_resume_path = os.path.join(args.output_dir, path, "au_encoder.ckpt")
+            if os.path.exists(encoder_resume_path):
+                au_encoder.load_state_dict(torch.load(encoder_resume_path, map_location="cpu"))
             global_step = int(path.split("-")[1])
 
             initial_global_step = global_step

@@ -1,0 +1,162 @@
+\section{实验与结果}
+
+\subsection{实验设置}
+
+\textbf{对比方法。}
+本文主实验在统一评测协议下比较四类方法。第一，\textbf{SD} 表示原始 Stable Diffusion baseline，该方法不引入 AU-Adapter，而是将 AU 条件转换为文本描述后拼接到 prompt 中。第二，\textbf{DB} 表示 DreamBooth-style baseline，该方法沿用 FineFace 中的对比思路，通过微调整体扩散模型增强条件响应。第三，\textbf{FineFace baseline} 表示单 token AU Encoder 与 AU-Adapter 结构。第四，\textbf{Stage2 / Ours} 为本文最终模型，使用 graph-structured 12 AU tokens、raw AU residual 与 spatial routing AU-Adapter。
+
+除主实验外，本文还设置 \textbf{Stage1: + Spatial Routing} 作为内部消融版本。Stage1 在 FineFace baseline 上仅加入 anatomy-prior spatial routing，仍使用单 token AU 表示，用于单独分析空间路由模块的贡献。需要强调的是，SD 和 DB 的结果不直接引用 FineFace 原论文数值，而是在本文统一测试脚本、prompt 设置和指标实现下重新评测得到，以保证比较公平。
+
+\textbf{评测协议。}
+本文采用 FineFace 风格评测协议，并使用固定的 15 条 handcrafted prompts。每条 prompt 均描述正脸、居中、studio headshot 的人脸图像，以减少遮挡、黑白风格和极端构图对 AU 检测器与 CLIP-I 的干扰。Individual 设置包含 12 个 AU，每个 AU 使用 5 个强度等级，共生成
+\[
+15 \times 12 \times 5 = 900
+\]
+张 AU-conditioned 图像。Combination 设置从训练数据标签中采样 50 组组合 AU 条件，共生成
+\[
+15 \times 50 = 750
+\]
+张 AU-conditioned 图像。因此，每个模型共评估 1650 张条件图。本文表中报告的模型均在同一评测流程下完成测试，AU 评估成功率均为 1650/1650。
+
+\textbf{评测指标。}
+主表使用 Individual AU MSE、Individual CLIP-I、Combination AU MSE 与 Combination CLIP-I 四个指标。其中 AU MSE 越低越好，CLIP-I 越高越好。本文脚本中的 AU MSE 定义为：
+\[
+\mathrm{AU~MSE} = \frac{1}{12}\sum_{i=1}^{12}(\hat{y}_i - y_i)^2,
+\]
+其中 \(y_i\) 为目标 AU 强度，\(\hat{y}_i\) 为 AU 识别器预测强度。CLIP-I 为 neutral 图和 AU-conditioned 图的 CLIP 图像特征余弦相似度~\cite{radford2021clip}，用于衡量人物外观、身份与构图的一致性。
+
+\subsection{定性结果}
+
+定性结果用于观察模型是否能够在保持文本语义和人物外观的同时，按照 AU 条件生成可辨识的局部表情变化。本文按照 FineFace 的展示方式，将结果分为 individual AUs、combination AUs 和 intensity continuity 三类。
+
+\textbf{Individual AUs。}
+单 AU 条件主要考察模型是否能够独立控制某个局部肌肉动作。对于 AU12、AU25 等口周 AU，模型应主要改变嘴角、嘴唇开合和下脸区域；对于 AU1、AU2、AU4 等上脸 AU，模型应主要改变眉部和额头区域。FineFace baseline 通常能够产生可见的单 AU 变化，但由于 AU 条件以全局 token 注入，部分样本可能伴随非目标区域变化。Stage2 作为最终模型更强调结构化 AU 关系建模，因此其优势更集中体现在复杂组合 AU 条件中。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\linewidth]{various_singel_au.jpg}
+  \caption{Individual AU 条件下的生成结果对比。}
+  \label{fig:qualitative_individual}
+\end{figure}
+
+\textbf{Combination AUs。}
+组合 AU 条件更接近真实复杂表情，因为多个面部动作往往同时出现。例如 AU12+AU25 通常对应开口微笑，AU1+AU15 对应担忧或委屈表情，AU4+AU15+AU17 对应皱眉且嘴部下压的不满或悲伤表情。实验观察表明，组合 AU 更能体现结构化 AU 表示的必要性。FineFace baseline 的全局 token 能够捕捉部分组合趋势，但难以区分不同 AU 对上下脸区域的独立贡献；Stage2 的多 token 图结构编码器能够更清楚地表达不同 AU 的组合关系，因此在组合条件下产生更符合目标 AU 的表情。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\linewidth]{various_com_au.jpg}
+  \caption{Combination AU 条件下的生成结果对比。}
+  \label{fig:qualitative_combination}
+\end{figure}
+
+\textbf{Intensity Control。}
+AU 强度连续性用于评估模型是否真正学习到连续 AU 分布，而不是只记住离散情绪标签。理想情况下，当 AU12 或 AU25 的强度从 0 增加到 5 时，嘴角拉伸或嘴唇张开的程度应平滑增强，同时人物身份和整体构图保持稳定。该实验能够补充说明 AU 条件不仅可指定“是否出现”，还可以控制表情强弱。
+
+
+\subsection{定量结果}
+
+表~\ref{tab:main_results} 给出了统一评测协议下的主结果。FineFace baseline 在 Individual AU MSE 上表现最好，说明单 token AU 表示对于孤立 AU 控制仍然有效。Stage2/Ours 在 Combination AU MSE 上明显优于 FineFace baseline，说明图结构多 token AU 编码器更适合复杂 AU 组合控制。与此同时，Stage2/Ours 的 CLIP-I 低于 FineFace baseline，表明更强的表情可控性会带来一定身份/外观一致性代价，这体现了 AU 控制准确性与外观稳定性之间的 trade-off。
+
+\begin{table}[t]
+  \centering
+  \caption{统一评测协议下的主结果。AU MSE 越低越好，CLIP-I 越高越好。粗体表示最优结果，下划线表示次优结果。}
+  \label{tab:main_results}
+  \resizebox{\linewidth}{!}{
+  \begin{tabular}{lcccc}
+    \toprule
+    方法 & Individual AU MSE \(\downarrow\) & Individual CLIP-I \(\uparrow\) & Combination AU MSE \(\downarrow\) & Combination CLIP-I \(\uparrow\) \\
+    \midrule
+    SD & 4.5894 & 0.8593 & 4.8773 & 0.8023 \\
+    DB & 1.6932 & 0.8372 & 2.3874 & 0.7924 \\
+    FineFace baseline & \textbf{0.8011} & \textbf{0.9046} & \underline{0.8118} & \textbf{0.9021} \\
+    Stage2 / Ours & \underline{0.8969} & \underline{0.8621} & \textbf{0.7024} & \underline{0.8185} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+从 individual AU 结果看，FineFace baseline 的 AU MSE 为 0.8011，优于 Stage2/Ours 的 0.8969。这说明在单个 AU 激活时，单 token AU 表示已经能够有效拟合目标强度，复杂结构并不必然带来单 AU 指标提升。从 combination AU 结果看，Stage2/Ours 的 AU MSE 为 0.7024，明显低于 FineFace baseline 的 0.8118。这是本文最核心的定量结果，因为组合 AU 控制要求模型同时处理多个局部区域及其相互关系，而图结构 AU tokens 能够更清晰地表达不同 AU 的独立贡献与组合关系。
+
+\subsection{消融实验与机制分析}
+
+为了进一步分析不同模块的作用，本文设置 FineFace baseline、Stage1 和 Stage2 三个版本进行消融比较。Stage1 只加入 spatial routing，用于验证空间约束是否能减少无关区域扰动；Stage2 在此基础上加入 graph-structured AU tokens，用于验证结构化 AU 表示是否能提升组合 AU 控制。表~\ref{tab:ablation_results} 显示，Stage1 在 Individual CLIP-I 上达到 0.9239，优于 baseline 的 0.9046，说明 spatial routing 更有利于保持人物外观一致性；Stage2 在 Combination AU MSE 上达到 0.7024，是三组内部版本中最低的，说明 graph AU tokens 对复杂 AU 组合控制更关键。
+
+\begin{table}[t]
+  \centering
+  \caption{内部消融实验。Stage1 用于验证空间路由贡献，Stage2/Ours 为完整模型。}
+  \label{tab:ablation_results}
+  \resizebox{\linewidth}{!}{
+  \begin{tabular}{lcccc}
+    \toprule
+    方法 & Individual AU MSE \(\downarrow\) & Individual CLIP-I \(\uparrow\) & Combination AU MSE \(\downarrow\) & Combination CLIP-I \(\uparrow\) \\
+    \midrule
+    FineFace baseline & \textbf{0.8011} & 0.9046 & 0.8118 & \textbf{0.9021} \\
+    Stage1: + Spatial Routing & 0.8831 & \textbf{0.9239} & 0.8509 & 0.8777 \\
+    Stage2 / Ours: + Graph AU Tokens + Spatial Routing & 0.8969 & 0.8621 & \textbf{0.7024} & 0.8185 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+空间路由机制分析进一步解释了 Stage1 的作用来源。本文展示的不是文本 cross-attention map，而是 AU 分支产生的 \textit{AU update energy map} 以及 Stage1 的 \textit{spatial gate activation map}。前者反映 AU 条件在 U-Net 特征空间中实际产生更新的位置，后者反映 anatomy-prior dynamic spatial routing 对 AU 信息传播区域的显式调制。
+
+对于某一层 AU 分支输出的特征更新 \(\Delta h_{\mathrm{AU}}\in\mathbb{R}^{H\times W\times C}\)，本文计算其通道维均方根能量：
+\[
+E(u,v)=\sqrt{\frac{1}{C}\sum_{c=1}^{C}\Delta h_{\mathrm{AU}}(u,v,c)^2}.
+\]
+随后将不同 cross-attention 层和扩散步的能量图归一化并上采样到统一分辨率，得到整体 AU 响应分布。目标响应比例和泄漏比例分别定义为：
+\[
+R_{\mathrm{target}}=\frac{\sum_{u,v}E(u,v)M_t(u,v)}{\sum_{u,v}E(u,v)},\quad
+R_{\mathrm{leak}}=\frac{\sum_{u,v}E(u,v)M_l(u,v)}{\sum_{u,v}E(u,v)}.
+\]
+
+表~\ref{tab:spatial_routing_metrics} 给出了五组典型 AU 条件下的空间定位结果。Stage1 在所有条件下均提高了解剖学相关区域的目标响应比例，同时降低了无关区域泄漏。以 AU12 为例，目标嘴部响应比例从 0.1833 提升至 0.3573，上半脸泄漏比例从 0.3531 降低至 0.2231；对于 AU1，目标眉部响应比例从 0.1630 提升至 0.3132，下半脸泄漏比例从 0.3012 降低至 0.2393。这说明 Stage1 的 CLIP-I 提升并非偶然，而是来自 AU 响应区域的重新约束。
+
+\begin{table}[t]
+  \centering
+  \caption{空间路由可解释性评估。Target 表示 AU 响应落在解剖学相关区域的比例，Leakage 表示响应落在无关区域的比例。}
+  \label{tab:spatial_routing_metrics}
+  \resizebox{\linewidth}{!}{
+  \begin{tabular}{lccccc}
+    \toprule
+    AU 条件 & 目标区域 & Baseline Target & Stage1 Target & Target Gain & Leakage Drop \\
+    \midrule
+    AU12 & mouth & 0.1833 & 0.3573 & 0.1740 & 0.1300 \\
+    AU1 & brow & 0.1630 & 0.3132 & 0.1502 & 0.0619 \\
+    AU25 & mouth & 0.1833 & 0.3637 & 0.1804 & 0.1341 \\
+    AU1+AU12 & brow+mouth & 0.3457 & 0.4851 & 0.1394 & 0.1394 \\
+    AU4+AU15+AU17 & brow+mouth & 0.3457 & 0.4896 & 0.1439 & 0.1439 \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+图~\ref{fig:spatial_routing_visualization} 展示了三组具有代表性的可视化结果。Baseline 的 AU update energy 在空间上接近全局广播，响应覆盖大面积脸部甚至背景区域；Stage1 则在空间门控约束下呈现出更清晰的局部激活。对于 AU12，Stage1 的响应主要集中在嘴角和下半脸；对于 AU1，响应被路由到眉部与额头区域；对于 AU1+AU12，响应同时出现在眉部和嘴部，说明该机制能够支持组合 AU 的多区域调制。
+
+\begin{figure}[p]
+  \centering
+  \begin{subfigure}{0.72\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{spatial_routing_au12.png}
+    \caption{AU12=4，嘴角拉伸。}
+  \end{subfigure}
+
+  \vspace{0.5em}
+  \begin{subfigure}{0.72\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{spatial_routing_au1.png}
+    \caption{AU1=4，内眉提升。}
+  \end{subfigure}
+
+  \vspace{0.5em}
+  \begin{subfigure}{0.72\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{spatial_routing_au1_au12.png}
+    \caption{AU1=4 + AU12=4，上半脸与嘴部组合控制。}
+  \end{subfigure}
+  \caption{Baseline 与 Stage1 的空间路由机制可视化。每组从左到右依次为生成图、AU update energy、能量叠加图和 spatial gate。Baseline 不包含空间门控，因此 gate 列为空。}
+  \label{fig:spatial_routing_visualization}
+\end{figure}
+
+\subsection{讨论}
+
+综合主实验与消融结果可以看到，本文方法的收益不是在所有指标上单调提高，而是体现在不同模块对不同能力的分工上。Spatial routing 更强调区域约束和外观一致性，因此 Stage1 在 CLIP-I 上更有优势；graph-structured AU tokens 更强调 AU 组合关系建模，因此完整模型 Stage2/Ours 在 Combination AU MSE 上表现最好。该结果说明细粒度 AU 表情生成本质上是 AU 控制准确性、组合表达能力与身份/外观一致性之间的平衡问题。
+
+当前实验仍存在需要完善的部分。首先，定性结果中的横向对比图和强度连续控制图需要进一步排版为最终论文版本。其次，Stage2/Ours 在提升组合 AU 控制的同时降低了 CLIP-I，后续可进一步研究更精细的身份保持约束或区域级一致性损失，以缓解该 trade-off。

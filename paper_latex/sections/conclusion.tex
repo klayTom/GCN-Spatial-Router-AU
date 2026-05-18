@@ -1,0 +1,7 @@
+\section{结论}
+
+本文提出了一种基于图结构与空间路由的细粒度面部动作单元表情生成方法，旨在缓解现有 AU 条件生成方法中全局语义注入造成的特征纠缠和空间控制溢出问题。方法上，Anatomy-Aware GCN AU Encoder 将 12 个 AU 建模为结构化节点 token，并通过 raw AU residual 保留连续强度信息；Anatomy-Prior Dynamic Spatial Routing 则结合 query-dependent gate 与 AU 解剖先验，使 AU 条件特征被路由到更合理的面部区域。
+
+在统一 FineFace 风格评测协议下，主实验表明完整模型 Stage2/Ours 在 Combination AU MSE 上取得最佳结果，说明图结构 AU tokens 更适合复杂组合 AU 控制。消融实验进一步显示，Stage1 在 Individual CLIP-I 上取得最佳结果，说明空间路由有助于减少无关区域扰动并提升身份/外观一致性；AU update energy 可视化表明，Stage1 能够提高目标解剖区域响应比例并降低无关区域泄漏，证明 spatial routing 不仅改变最终图像外观，也确实改变了 AU 条件特征在 U-Net 内部的传播位置。
+
+本文不将结果表述为对 FineFace 的全面超越，而是强调细粒度 AU 表情生成中的能力权衡：单 AU 强度拟合、组合 AU 控制与身份/外观一致性并非总是同时最优。未来工作将继续完善最终定性图和强度连续性实验，并探索更精细的区域级一致性约束与动态 AU 图结构。

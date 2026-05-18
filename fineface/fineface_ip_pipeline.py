@@ -4,7 +4,7 @@ from torch import nn
 from diffusers import UNet2DConditionModel, StableDiffusionPipeline
 from huggingface_hub import hf_hub_download
 from fineface.au_attention import hack_unet_attn_layers, AUAttnProcessor, AUIPAttnProcessor2_0
-from fineface.fineface_pipeline import AUEncoder, FineFacePipeline
+from fineface.fineface_pipeline import AUEncoder, FineFacePipeline, AU_IDS
 
 class MLPProjModel(torch.nn.Module):
     def __init__(self, cross_attention_dim=768, id_embeddings_dim=512, num_tokens=4):
@@ -34,8 +34,7 @@ class FineFaceIPAdapterPipeline(FineFacePipeline):
         vae_repo_id = "stabilityai/sd-vae-ft-mse"
         fineface_repo_id = "Tvaranka/fineface"
         ip_adapter_repo_id = "h94/IP-Adapter-FaceID"
-        AUS = [1, 2, 4, 5, 6, 9, 12, 15, 17, 20, 25, 26]
-        self.AU_DICT = {f"AU{au}": 0 for au in AUS}
+        self.AU_DICT = {f"AU{au}": 0 for au in AU_IDS}
 
         unet = UNet2DConditionModel.from_pretrained(sd_repo_id, subfolder="unet", cache_dir=cache_dir)
         unet.set_default_attn_processor()
@@ -45,10 +44,13 @@ class FineFaceIPAdapterPipeline(FineFacePipeline):
         unet.load_state_dict(attn_state, strict=False)
         self.pipe = StableDiffusionPipeline.from_pretrained(sd_repo_id, unet=unet, cache_dir=cache_dir).to(self.device)
 
-        self.au_encoder = AUEncoder(hidden_dim=756, clip_dim=768, pad_zeros=False).to(self.device)
-        self.au_encoder.load_state_dict(
-            torch.load(hf_hub_download(fineface_repo_id, "sd15_au_encoder.ckpt"), map_location=self.device)
-        )
+        encoder_state = torch.load(hf_hub_download(fineface_repo_id, "sd15_au_encoder.ckpt"), map_location="cpu")
+        self.au_encoder = AUEncoder.from_state_dict(
+            encoder_state,
+            number_of_aus=len(AU_IDS),
+            clip_dim=self.pipe.unet.config.cross_attention_dim,
+            pad_zeros=False,
+        ).to(self.device)
         ip_adapter_state_dict = torch.load(
             hf_hub_download(ip_adapter_repo_id, "ip-adapter-faceid-portrait-v11_sd15.bin"), map_location=self.device
         )

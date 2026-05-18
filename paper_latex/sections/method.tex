@@ -1,0 +1,71 @@
+\section{方法}
+
+\subsection{IP-Adapter 条件注入机制}
+
+本文的目标是在给定文本提示词 \(p\) 和 12 维 AU 强度向量 \(y \in \mathbb{R}^{12}\) 的条件下生成图像 \(x = G(p,y)\)，使生成图像既符合文本语义，又呈现目标面部动作单元强度，同时尽可能保持人物身份、外观与整体构图稳定。本文使用的 AU 集合与 FineFace 保持一致：
+\[
+\mathcal{A} = \{AU1, AU2, AU4, AU5, AU6, AU9, AU12, AU15, AU17, AU20, AU25, AU26\}.
+\]
+
+为了将结构化 AU 条件注入到预训练扩散模型中，本文沿用 adapter 式条件注入思想。IP-Adapter~\cite{ye2023ipadapter} 的核心思想是在不破坏原始文本 cross-attention 的前提下，为额外条件引入一组独立的 key/value 投影分支。给定 U-Net 当前 hidden states 产生的 query \(Q\)、文本编码器产生的 \(K_{\mathrm{text}},V_{\mathrm{text}}\)，以及额外条件编码器产生的条件特征 \(c\)，adapter 分支可写为：
+\[
+Z = \mathrm{Attn}(Q,K_{\mathrm{text}},V_{\mathrm{text}})
++ \lambda_c \cdot \mathrm{Attn}(Q,K_c,V_c),
+\]
+其中 \(K_c=W_k^c c\)，\(V_c=W_v^c c\)，\(\lambda_c\) 为条件分支强度系数。该结构将文本语义和额外条件解耦建模，使主干扩散模型大部分参数保持冻结，仅训练轻量 adapter 参数即可获得新的条件控制能力。
+
+在 AU 条件生成中，FineFace~\cite{varanka2024fineface} 将上述机制改造为 AU-Adapter：AU 向量首先经过 AU Encoder 得到 \(e_{\mathrm{AU}}\)，随后通过额外 key/value 分支参与 U-Net cross-attention：
+\[
+K_{\mathrm{AU}} = W_k^{\mathrm{AU}} e_{\mathrm{AU}}, \quad
+V_{\mathrm{AU}} = W_v^{\mathrm{AU}} e_{\mathrm{AU}}.
+\]
+这种方式能够把连续 AU 条件接入文本到图像扩散模型，但仍存在两个关键限制。第一，若将全部 AU 压缩为单一全局 token，不同 AU 的结构关系与局部贡献容易发生纠缠。第二，AU 分支的输出默认以近似全局广播的方式作用于空间特征，难以显式约束 AU 对应的解剖学作用区域。为此，本文在 AU-Adapter 框架上引入图结构 AU 编码器与解剖先验空间路由机制。
+
+\subsection{Anatomy-Aware GCN AU Encoder}
+
+为增强 AU 条件的结构表达能力，本文将 12 个 AU 视为图节点，每个 AU 对应一个节点 token。对于第 \(i\) 个 AU，节点初始表示由 AU 身份嵌入和强度投影共同构成：
+\[
+h_i^{0} = E_i + W_y y_i,
+\]
+其中 \(E_i\) 为 AU id embedding，\(y_i\) 为该 AU 的连续强度值，\(W_y\) 为强度投影层。为了避免图传播过程削弱原始强度信息，本文进一步加入 raw AU residual，使每个节点能够直接保留“强度大小”和“是否激活”两类基础信号。
+
+随后，本文构建 AU 先验图 \(G=(V,E)\)。图中节点为 AU，边表示 AU 之间的解剖邻近关系或常见共激活关系。例如，AU1、AU2、AU4 位于眉部区域，AU12、AU15、AU17、AU20、AU25、AU26 位于口周及下脸区域，同一区域内部 AU 通常具有更高相关性。对于第 \(l\) 层节点特征 \(H^l\)，图传播过程可表示为：
+\[
+H^{l+1} = \mathrm{GCN}(H^l,\hat{A}),
+\]
+其中 \(\hat{A}\) 为归一化后的 AU 邻接矩阵。经过若干层图传播后，AU Encoder 输出多 token 条件表示：
+\[
+E_{\mathrm{graph}} = [h_1,h_2,\ldots,h_{12}] \in \mathbb{R}^{12\times d}.
+\]
+
+相比单 token AU 表示，图结构多 token 编码具有两点优势：其一，不同 AU 保留独立 token，使 cross-attention 能够按空间位置选择不同 AU 信息；其二，图传播显式引入 AU 拓扑与共激活先验，使模型更容易学习组合 AU 之间的协同和拮抗关系。
+
+\subsection{Anatomy-Prior Dynamic Spatial Routing}
+
+AU 具有明确的空间局部性。AU1、AU2、AU4 主要影响眉部和上脸区域，AU6 影响眼周与面颊区域，AU12、AU15、AU17、AU20、AU25、AU26 更多影响口周和下脸区域。因此，AU 条件不应以相同强度作用于整张图像，而应根据当前 AU 组合被路由到相应面部区域。
+
+本文在 AU attention 输出后引入空间 gate：
+\[
+G = \sigma(\mathrm{QueryGate}(Q) + \mathrm{AnatomyPrior}(y)),
+\]
+其中 \(\mathrm{QueryGate}(Q)\) 从当前 U-Net query 中预测 query-dependent 空间响应，\(\mathrm{AnatomyPrior}(y)\) 根据激活 AU 的解剖作用域生成区域先验。最终 AU-Adapter 更新为：
+\[
+h' = h + \lambda_{\mathrm{AU}}\cdot G \odot \mathrm{Attn}(Q,K_{\mathrm{AU}},V_{\mathrm{AU}}).
+\]
+
+该机制不是简单的静态掩码。静态掩码只能给出固定区域约束，而本文的 spatial routing 同时依赖当前扩散层中的 query 状态和 AU 解剖先验，使模型能够在生成过程中动态决定 AU 条件应影响哪些空间位置。这样可以缓解全局 AU 注入造成的空间控制溢出，并提高组合 AU 条件下不同面部区域的可分离性。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{model.jpg}
+  \caption{基于图结构与空间路由的 AU-Adapter 总体框架。}
+  \label{fig:method}
+\end{figure}
+
+\subsection{数据集构建}
+
+细粒度 AU 条件生成对数据质量要求较高。DISFA~\cite{mavadati2013disfa} 提供逐帧人工 AU 强度标注，标签可靠且覆盖本文使用的核心 AU，但其主体数量有限、采集场景偏实验室环境、图像分辨率和背景多样性不足。如果仅使用 DISFA 训练，模型容易过拟合到固定背景和少量身份。AffectNet~\cite{mollahosseini2017affectnet} 则包含更大规模、更高分辨率、更接近真实场景的人脸图像，但原始数据并不直接提供本文所需的连续 AU 强度标签。
+
+因此，本文沿用 FineFace 的数据构建思路，并将其整理为适合本文模型训练的 AU-conditioned 图文数据。首先，对 AffectNet 图像进行质量过滤，去除分辨率不足、严重模糊、非真实照片或卡通绘制风格样本。其次，使用视觉语言模型生成或筛除图像描述，并通过自动 AU 分析工具为图像补充 AU 强度伪标签。考虑到自动 AU 标注仍可能存在误差，本文进一步过滤总 AU 强度过低或检测结果异常的样本，并对部分 AU 标签进行人工检查与修正。最后，将 DISFA 的高可靠人工标签样本与 AffectNet 的高多样性样本合并，使训练集同时具备标签准确性、身份多样性和图像质量。
+
+\textbf{TODO：}在最终稿中补充过滤前后样本数、DISFA/AffectNet 具体划分、人工修正规则和最终训练集规模。

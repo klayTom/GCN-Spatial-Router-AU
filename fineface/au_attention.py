@@ -46,6 +46,21 @@ class SpatialAUGateMixin:
         nn.init.zeros_(self.query_gate.weight)
         nn.init.constant_(self.query_gate.bias, 1.0)
         self.prior_scale = nn.Parameter(torch.tensor(2.0))
+        self.capture_spatial_maps = False
+        self.capture_name = None
+        self.capture_records = []
+
+    def set_spatial_capture(self, enabled: bool, name=None):
+        self.capture_spatial_maps = enabled
+        self.capture_name = name
+        self.capture_records = []
+
+    def _conditional_average(self, tensor):
+        if tensor is None:
+            return None
+        if tensor.shape[0] > 1 and tensor.shape[0] % 2 == 0:
+            tensor = tensor[tensor.shape[0] // 2 :]
+        return tensor.mean(dim=0)
 
     def _build_anatomy_prior(self, raw_aus, sequence_length, device, dtype):
         if raw_aus is None:
@@ -89,6 +104,46 @@ class SpatialAUGateMixin:
         au_active = (raw_aus.abs().sum(dim=1, keepdim=True) > 0).to(query_tokens.dtype).unsqueeze(-1)
         gate = gate * au_active
         return au_hidden_states * gate.to(dtype=au_hidden_states.dtype)
+
+    def _capture_spatial_state(self, raw_au_hidden_states, gated_au_hidden_states, query_tokens, raw_aus):
+        if not getattr(self, "capture_spatial_maps", False):
+            return
+
+        sequence_length = query_tokens.shape[1]
+        height, width = _infer_spatial_shape(sequence_length)
+        if height is None:
+            return
+
+        with torch.no_grad():
+            raw_energy = raw_au_hidden_states.detach().float().pow(2).mean(dim=-1).sqrt()
+            gated_energy = gated_au_hidden_states.detach().float().pow(2).mean(dim=-1).sqrt()
+
+            record = {
+                "name": self.capture_name,
+                "sequence_length": sequence_length,
+                "spatial_shape": (height, width),
+                "raw_au_update_energy": self._conditional_average(raw_energy).cpu(),
+                "gated_au_update_energy": self._conditional_average(gated_energy).cpu(),
+            }
+
+            if raw_aus is not None:
+                anatomy_prior = self._build_anatomy_prior(
+                    raw_aus=raw_aus,
+                    sequence_length=sequence_length,
+                    device=query_tokens.device,
+                    dtype=query_tokens.dtype,
+                )
+                if anatomy_prior is not None:
+                    query_logits = self.query_gate(query_tokens)
+                    prior_logits = self.prior_scale * (2.0 * anatomy_prior - 1.0)
+                    final_gate = torch.sigmoid(query_logits + prior_logits)
+                    au_active = (raw_aus.abs().sum(dim=1, keepdim=True) > 0).to(query_tokens.dtype).unsqueeze(-1)
+                    final_gate = final_gate * au_active
+                    record["anatomy_prior"] = self._conditional_average(anatomy_prior.squeeze(-1).detach().float()).cpu()
+                    record["query_gate"] = self._conditional_average(torch.sigmoid(query_logits).squeeze(-1).detach().float()).cpu()
+                    record["final_gate"] = self._conditional_average(final_gate.squeeze(-1).detach().float()).cpu()
+
+            self.capture_records.append(record)
 
 def hack_unet_attn_layers(unet, CustomAttnProcessor):
     au_adapter_attn_procs = {}
@@ -247,7 +302,9 @@ class AUAttnProcessor(nn.Module, SpatialAUGateMixin):
         au_attention_probs = attn.get_attention_scores(query, au_key, None)
         au_hidden_states = torch.bmm(au_attention_probs, au_value)
         au_hidden_states = attn.batch_to_head_dim(au_hidden_states)
+        raw_au_hidden_states = au_hidden_states
         au_hidden_states = self._apply_au_gate(au_hidden_states, query_tokens, raw_aus)
+        self._capture_spatial_state(raw_au_hidden_states, au_hidden_states, query_tokens, raw_aus)
 
         hidden_states = hidden_states + au_scale * au_hidden_states
 
@@ -379,7 +436,9 @@ class AUIPAttnProcessor2_0(torch.nn.Module, SpatialAUGateMixin):
         )
         au_hidden_states = au_hidden_states.transpose(1, 2).reshape(batch_size, -1, attn.heads * head_dim)
         au_hidden_states = au_hidden_states.to(query.dtype)
+        raw_au_hidden_states = au_hidden_states
         au_hidden_states = self._apply_au_gate(au_hidden_states, query_tokens, raw_aus)
+        self._capture_spatial_state(raw_au_hidden_states, au_hidden_states, query_tokens, raw_aus)
 
         hidden_states = hidden_states + ip_scale * ip_hidden_states + au_scale * au_hidden_states
 

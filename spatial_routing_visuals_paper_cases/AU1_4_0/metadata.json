@@ -1,0 +1,29 @@
+{
+  "prompt": "a centered, front-facing studio headshot of a young East Asian woman with shoulder-length black hair, wearing a plain white shirt, looking directly at the camera",
+  "aus": {
+    "AU1": 4.0
+  },
+  "seed": 42,
+  "height": 512,
+  "width": 512,
+  "num_inference_steps": 50,
+  "guidance_scale": 7.5,
+  "au_scale": 1.0,
+  "negative_prompt": null,
+  "dtype": "torch.float16",
+  "device": "cuda:0",
+  "models": [
+    {
+      "name": "baseline",
+      "checkpoint_dir": "/root/autodl-tmp/fineface-main/fineface_spatial_id_ours/checkpoint-20000",
+      "use_spatial_gate": false,
+      "num_spatial_records": 800
+    },
+    {
+      "name": "stage1",
+      "checkpoint_dir": "/root/autodl-tmp/fineface-main/fineface_stage1/checkpoint-20000",
+      "use_spatial_gate": true,
+      "num_spatial_records": 800
+    }
+  ]
+}

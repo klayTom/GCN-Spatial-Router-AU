@@ -1,0 +1,13 @@
+\section{相关工作}
+
+\subsection{文本到图像生成与可控扩散模型}
+
+文本到图像生成近年来经历了从通用语义合成到高保真可控生成的快速发展。GLIDE 将文本条件扩散模型与 classifier-free guidance 结合，用于高质量图像生成和编辑~\cite{nichol2021glide}；DALL-E 2 通过 CLIP latent 建立文本与图像生成之间的层级映射~\cite{ramesh2022hierarchical}；Imagen 进一步展示了大语言模型文本编码器对图像真实感和文本理解能力的促进作用~\cite{saharia2022photorealistic}。在此基础上，Latent Diffusion Model 将扩散过程转移到压缩潜空间中，在生成质量、推理效率和训练成本之间取得了更好的平衡，并成为 Stable Diffusion 等开源文本到图像模型的重要基础~\cite{rombach2022latent}。
+
+随着预训练扩散模型的能力增强，如何在不破坏其生成先验的情况下引入额外条件成为重要研究方向。DreamBooth 通过少量样本微调实现主体驱动生成，使模型能够在不同文本场景中保持特定人物或物体身份~\cite{ruiz2023dreambooth}。ControlNet 通过为预训练扩散模型增加可训练控制分支，引入边缘、姿态、深度等空间条件~\cite{zhang2023controlnet}；T2I-Adapter 则以更轻量的 adapter 形式挖掘文本到图像模型的可控生成能力~\cite{mou2023t2iadapter}。IP-Adapter 进一步将图像提示与文本 cross-attention 解耦，通过独立 key/value 分支实现兼容文本条件的图像提示控制~\cite{ye2023ipadapter}。这些方法说明，预训练扩散模型能够通过外部条件或适配器获得更强控制能力。然而，现有条件多关注主体身份、全局语义或几何结构，对于面部表情这类局部、连续且组合式属性，仍缺少与 FACS/AU 对齐的显式细粒度控制。
+
+\subsection{面部表情生成与编辑}
+
+面部表情生成与编辑长期以来是人脸图像生成中的重要任务。早期多域图像翻译方法通常使用离散属性或情绪类别作为控制信号，例如 StarGAN 能够在统一模型中完成多域人脸属性迁移和表情合成~\cite{choi2018stargan}。ExprGAN 进一步引入可控强度变量，使表情编辑不再局限于离散类别切换，而是能够在一定程度上调节表情强弱~\cite{ding2018exprgan}。此外，StyleRig 将 StyleGAN 与三维人脸参数联系起来，实现姿态、光照和表情等语义控制~\cite{tewari2020stylerig}；DiffusionRig 则利用粗略三维人脸模型作为条件，在扩散框架中学习个性化人脸外观先验，用于身份保持的面部外观编辑~\cite{ding2023diffusionrig}。这些方法推动了人脸表情编辑的发展，但其控制信号通常是离散情绪、低维表情参数、三维模型或参考图像，难以直接表达具体局部肌肉动作及其组合关系。
+
+与情绪类别或三维参数相比，面部动作编码系统（FACS）中的动作单元（Action Units, AUs）提供了更具解释性的细粒度表情表示~\cite{ekman1978facs}。GANimation 证明了 AU 条件能够驱动单图像面部动画，并支持单个 AU 强度和多个 AU 组合的控制~\cite{pumarola2018ganimation}。AUEditNet 进一步面向 AU intensity manipulation，通过双分支结构在调整 AU 强度的同时维持身份和其他无关属性稳定~\cite{jin2024aueditnet}。C2A2 将 canonical emotion、compound emotion、AU 和 arousal-valence 等表示统一到可解释情绪空间中，用于连续表情生成~\cite{paskaleva2024c2a2}。在文本到图像生成场景中，FineFace 将 AU 向量引入 Stable Diffusion 的 cross-attention 空间，建立了 AU 条件文本人脸表情生成框架~\cite{varanka2024fineface}。然而，现有 AU 条件生成方法通常将 AU 条件作为全局表示注入，尚未充分显式建模 AU 之间的拓扑关系和 AU 作用区域的空间局部性。本文在 FineFace 风格任务设定下，进一步研究图结构 AU 表示与空间路由机制，以提升复杂组合 AU 条件下的控制准确性和可解释性。

@@ -19,6 +19,23 @@ from transformers import CLIPModel, CLIPProcessor
 from fineface.au_attention import AUAttnProcessor, hack_unet_attn_layers
 from fineface.fineface_pipeline import AUEncoder
 
+
+def ensure_pillow_compat() -> None:
+    # LibreFace still references the deprecated Image.ANTIALIAS constant.
+    if hasattr(Image, "ANTIALIAS"):
+        return
+    resampling = getattr(Image, "Resampling", None)
+    if resampling is not None:
+        Image.ANTIALIAS = resampling.LANCZOS
+        return
+    if hasattr(Image, "LANCZOS"):
+        Image.ANTIALIAS = Image.LANCZOS
+        return
+    Image.ANTIALIAS = Image.BICUBIC
+
+
+ensure_pillow_compat()
+
 try:
     import libreface
     from libreface.AU_Recognition.inference import get_au_intensities_and_detect_aus
@@ -33,6 +50,11 @@ try:
 except ImportError:
     SummaryWriter = None
 
+try:
+    from insightface.app import FaceAnalysis
+except ImportError:
+    FaceAnalysis = None
+
 
 AU_IDS = [1, 2, 4, 5, 6, 9, 12, 15, 17, 20, 25, 26]
 AFFECTNET_AU_COLUMNS = [f"AU{au}_rec" for au in AU_IDS]
@@ -44,14 +66,14 @@ DEFAULT_PROMPTS = [
     "a close-up portrait of a young girl outdoors",
     "a close-up portrait of a man at the beach",
     "a close-up portrait of a woman at the beach",
-    "a close-up portrait of a man in a spacesuit",
-    "a close-up portrait of a woman in a spacesuit",
+    "A centered, front-facing headshot of an Asian woman",
+    "A front-facing portrait of a middle-aged woman",
     "a close-up portrait of a man in a santa hat",
     "a close-up portrait of a woman in a santa hat",
-    "a close-up portrait of an asian woman in the park",
-    "a close-up portrait of a man as a dark hooded emperor",
-    "a close-up portrait of a businesswoman in an office",
-    "a close-up portrait of a man in studio lighting",
+    "a close up of a person wearing a jacket",
+    "a close up of a woman with blue eyes",
+    "a close up of a child's face with blue eyes",
+    "a symmetrical face photo",
     "a close-up portrait of Barack Obama",
 ]
 
@@ -96,6 +118,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--clip_model_name", type=str, default="openai/clip-vit-large-patch14")
     parser.add_argument("--skip_clip_metric", action="store_true")
+    parser.add_argument("--skip_arcface_metric", action="store_true")
+    parser.add_argument("--arcface_device", type=str, default=None)
+    parser.add_argument("--arcface_model_name", type=str, default="buffalo_l")
+    parser.add_argument("--arcface_model_dir", type=str, default=None)
+    parser.add_argument("--arcface_det_size", nargs=2, type=int, default=[640, 640])
     parser.add_argument("--skip_au_metric", action="store_true")
     parser.add_argument("--libreface_device", type=str, default=None)
     parser.add_argument("--libreface_temp_dir", type=str, default=None)
@@ -365,8 +392,12 @@ class LocalFineFacePipeline:
         self.pipe = self.pipe.to(device)
         self.pipe.set_progress_bar_config(disable=True)
 
-        self.au_encoder = AUEncoder().to(device=device, dtype=torch.float32)
-        self.au_encoder.load_state_dict(torch.load(encoder_path, map_location="cpu"))
+        encoder_state = torch.load(encoder_path, map_location="cpu")
+        self.au_encoder = AUEncoder.from_state_dict(
+            encoder_state,
+            number_of_aus=len(AU_IDS),
+            clip_dim=self.pipe.unet.config.cross_attention_dim,
+        ).to(device=device, dtype=torch.float32)
         self.au_encoder.eval()
 
     def encode_aus(self, aus: Optional[Dict[str, float]]) -> torch.Tensor:
@@ -429,6 +460,106 @@ class ClipImageSimilarity:
         features = self.model.get_image_features(pixel_values=pixel_values)
         features = F.normalize(features, dim=-1)
         return float(torch.sum(features[0] * features[1]).item())
+
+
+class ArcFaceCosineSimilarity:
+    def __init__(
+        self,
+        model_name: str,
+        device: str,
+        det_size: Sequence[int],
+        model_dir: Optional[Path],
+    ) -> None:
+        if FaceAnalysis is None:
+            raise ImportError(
+                "insightface is not installed. Install it with `pip install insightface onnxruntime-gpu` "
+                "or use --skip_arcface_metric."
+            )
+
+        requested_device = device.lower()
+        if requested_device.startswith("cuda"):
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if ":" in requested_device:
+                ctx_id = int(requested_device.split(":", 1)[1])
+            else:
+                ctx_id = 0
+        else:
+            providers = ["CPUExecutionProvider"]
+            ctx_id = -1
+
+        face_analysis_kwargs = {
+            "name": model_name,
+            "providers": providers,
+        }
+        if model_dir is not None:
+            face_analysis_kwargs["root"] = str(model_dir)
+
+        self.model = FaceAnalysis(**face_analysis_kwargs)
+        self.model.prepare(ctx_id=ctx_id, det_size=tuple(int(x) for x in det_size))
+        self.success_count = 0
+        self.failure_count = 0
+        self.failure_examples: List[str] = []
+
+    def get_stats(self) -> Dict[str, Any]:
+        return {
+            "enabled": True,
+            "success_count": self.success_count,
+            "failure_count": self.failure_count,
+            "failure_examples": self.failure_examples[:10],
+        }
+
+    @staticmethod
+    def _to_bgr(image: Image.Image) -> np.ndarray:
+        rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+        return rgb[:, :, ::-1].copy()
+
+    @staticmethod
+    def _select_primary_face(faces: Sequence[Any]) -> Optional[Any]:
+        if not faces:
+            return None
+        return max(
+            faces,
+            key=lambda face: float((face.bbox[2] - face.bbox[0]) * (face.bbox[3] - face.bbox[1])),
+        )
+
+    def _extract_embedding(self, image: Image.Image) -> Optional[np.ndarray]:
+        faces = self.model.get(self._to_bgr(image))
+        face = self._select_primary_face(faces)
+        if face is None:
+            return None
+        embedding = getattr(face, "normed_embedding", None)
+        if embedding is None:
+            embedding = getattr(face, "embedding", None)
+            if embedding is None:
+                return None
+            norm = np.linalg.norm(embedding)
+            if norm <= 0:
+                return None
+            embedding = embedding / norm
+        return np.asarray(embedding, dtype=np.float32)
+
+    @torch.no_grad()
+    def score(
+        self,
+        image_a: Image.Image,
+        image_b: Image.Image,
+        sample_id: Optional[str] = None,
+    ) -> Optional[float]:
+        try:
+            embedding_a = self._extract_embedding(image_a)
+            embedding_b = self._extract_embedding(image_b)
+            if embedding_a is None or embedding_b is None:
+                self.failure_count += 1
+                if len(self.failure_examples) < 10:
+                    self.failure_examples.append(f"{sample_id or 'sample'}: no face embedding")
+                return None
+            self.success_count += 1
+            return float(np.dot(embedding_a, embedding_b))
+        except Exception as exc:
+            self.failure_count += 1
+            if len(self.failure_examples) < 10:
+                self.failure_examples.append(f"{sample_id or 'sample'}: {exc}")
+            return None
 
 
 class LibreFaceAUEstimator:
@@ -574,6 +705,15 @@ def aus_to_vector(aus: Optional[Dict[str, float]]) -> np.ndarray:
     return values
 
 
+def compute_au_metrics(predicted_aus: np.ndarray, target_aus: np.ndarray) -> Dict[str, float]:
+    diff = predicted_aus - target_aus
+    squared_error = diff ** 2
+    return {
+        "au_mse": float(np.mean(squared_error)),
+        "au_l2": float(np.linalg.norm(diff, ord=2)),
+    }
+
+
 def mean_or_none(values: List[Optional[float]]) -> Optional[float]:
     filtered = [value for value in values if value is not None and not math.isnan(value)]
     if not filtered:
@@ -609,6 +749,7 @@ def evaluate_mode(
     pipeline: LocalFineFacePipeline,
     args: argparse.Namespace,
     clip_metric: Optional[ClipImageSimilarity],
+    arcface_metric: Optional[ArcFaceCosineSimilarity],
     au_estimator: Optional[LibreFaceAUEstimator],
     writer: Optional[Any],
     image_log_state: Dict[str, int],
@@ -680,13 +821,24 @@ def evaluate_mode(
                 if clip_metric is not None:
                     clip_i = clip_metric.score(neutral_image, image)
 
+                arcface_cosine = None
+                if arcface_metric is not None:
+                    arcface_cosine = arcface_metric.score(
+                        neutral_image,
+                        image,
+                        sample_id=f"{mode_name}:{prompt_index}:{condition_index}",
+                    )
+
                 predicted_aus = None
                 au_mse = None
+                au_l2 = None
                 if au_estimator is not None:
                     predicted_aus = au_estimator.predict(image_path)
                     if predicted_aus is not None:
                         target = aus_to_vector(condition["aus"])
-                        au_mse = float(np.mean((predicted_aus - target) ** 2))
+                        au_metrics = compute_au_metrics(predicted_aus, target)
+                        au_mse = au_metrics["au_mse"]
+                        au_l2 = au_metrics["au_l2"]
 
                 record = {
                     "mode": mode_name,
@@ -699,7 +851,9 @@ def evaluate_mode(
                     "image_path": str(image_path),
                     "neutral_image_path": str(neutral_path),
                     "clip_i": clip_i,
+                    "arcface_cosine": arcface_cosine,
                     "au_mse": au_mse,
+                    "au_l2": au_l2,
                     "predicted_aus": predicted_aus.tolist() if predicted_aus is not None else None,
                 }
                 records.append(record)
@@ -738,6 +892,22 @@ def main() -> None:
 
     clip_metric = None if args.skip_clip_metric else ClipImageSimilarity(args.clip_model_name, device)
 
+    arcface_metric = None
+    if not args.skip_arcface_metric:
+        if FaceAnalysis is None:
+            print(
+                "Warning: insightface is not installed, skipping ArcFace cosine similarity. "
+                "Install it with `pip install insightface onnxruntime-gpu`."
+            )
+        else:
+            arcface_device = args.arcface_device or ("cuda:0" if device.type == "cuda" else "cpu")
+            arcface_metric = ArcFaceCosineSimilarity(
+                model_name=args.arcface_model_name,
+                device=arcface_device,
+                det_size=args.arcface_det_size,
+                model_dir=Path(args.arcface_model_dir).expanduser().resolve() if args.arcface_model_dir else None,
+            )
+
     au_estimator = None
     if not args.skip_au_metric:
         if libreface is None:
@@ -765,6 +935,14 @@ def main() -> None:
         "num_inference_steps": args.num_inference_steps,
         "guidance_scale": args.guidance_scale,
         "au_scale": args.au_scale,
+        "au_metric_definitions": {
+            "au_mse": "mean((predicted_aus - target_aus)^2) over 12 AU dimensions",
+            "au_l2": "L2 distance ||predicted_aus - target_aus||_2 per sample; summary reports the sample mean",
+        },
+        "identity_metric_definitions": {
+            "clip_i": "CLIP image-image cosine similarity between the neutral image and the AU-conditioned image",
+            "arcface_cosine": "ArcFace identity cosine similarity between the neutral image and the AU-conditioned image",
+        },
     }
 
     print(f"Loaded {len(prompts)} prompts.")
@@ -783,6 +961,7 @@ def main() -> None:
             pipeline=pipeline,
             args=args,
             clip_metric=clip_metric,
+            arcface_metric=arcface_metric,
             au_estimator=au_estimator,
             writer=writer,
             image_log_state=image_log_state,
@@ -792,7 +971,9 @@ def main() -> None:
         summary["individual"] = {
             "num_samples": len(individual_records),
             "au_mse_mean": mean_or_none([record["au_mse"] for record in individual_records]),
+            "au_l2_mean": mean_or_none([record["au_l2"] for record in individual_records]),
             "clip_i_mean": mean_or_none([record["clip_i"] for record in individual_records]),
+            "arcface_cosine_mean": mean_or_none([record["arcface_cosine"] for record in individual_records]),
         }
 
     if "combination" in args.eval_modes:
@@ -811,6 +992,7 @@ def main() -> None:
             pipeline=pipeline,
             args=args,
             clip_metric=clip_metric,
+            arcface_metric=arcface_metric,
             au_estimator=au_estimator,
             writer=writer,
             image_log_state=image_log_state,
@@ -820,23 +1002,35 @@ def main() -> None:
         summary["combination"] = {
             "num_samples": len(combination_records),
             "au_mse_mean": mean_or_none([record["au_mse"] for record in combination_records]),
+            "au_l2_mean": mean_or_none([record["au_l2"] for record in combination_records]),
             "clip_i_mean": mean_or_none([record["clip_i"] for record in combination_records]),
+            "arcface_cosine_mean": mean_or_none([record["arcface_cosine"] for record in combination_records]),
         }
 
     if writer is not None:
         if "individual" in summary:
             if summary["individual"]["au_mse_mean"] is not None:
                 writer.add_scalar("metrics/individual_au_mse_mean", summary["individual"]["au_mse_mean"], 0)
+            if summary["individual"]["au_l2_mean"] is not None:
+                writer.add_scalar("metrics/individual_au_l2_mean", summary["individual"]["au_l2_mean"], 0)
             if summary["individual"]["clip_i_mean"] is not None:
                 writer.add_scalar("metrics/individual_clip_i_mean", summary["individual"]["clip_i_mean"], 0)
+            if summary["individual"]["arcface_cosine_mean"] is not None:
+                writer.add_scalar("metrics/individual_arcface_cosine_mean", summary["individual"]["arcface_cosine_mean"], 0)
         if "combination" in summary:
             if summary["combination"]["au_mse_mean"] is not None:
                 writer.add_scalar("metrics/combination_au_mse_mean", summary["combination"]["au_mse_mean"], 0)
+            if summary["combination"]["au_l2_mean"] is not None:
+                writer.add_scalar("metrics/combination_au_l2_mean", summary["combination"]["au_l2_mean"], 0)
             if summary["combination"]["clip_i_mean"] is not None:
                 writer.add_scalar("metrics/combination_clip_i_mean", summary["combination"]["clip_i_mean"], 0)
+            if summary["combination"]["arcface_cosine_mean"] is not None:
+                writer.add_scalar("metrics/combination_arcface_cosine_mean", summary["combination"]["arcface_cosine_mean"], 0)
         writer.flush()
         writer.close()
 
+    if arcface_metric is not None:
+        summary["arcface_metric_runtime"] = arcface_metric.get_stats()
     if au_estimator is not None:
         summary["au_metric_runtime"] = au_estimator.get_stats()
 

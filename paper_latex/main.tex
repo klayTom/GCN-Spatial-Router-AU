@@ -1,0 +1,102 @@
+\documentclass[UTF8,a4paper,zihao=-4]{ctexart}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+
+\graphicspath{{figures/}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  citecolor=blue!55!black,
+  urlcolor=blue!55!black
+}
+
+\ctexset{
+  section = {
+    format = \Large\bfseries
+  },
+  subsection = {
+    format = \large\bfseries
+  }
+}
+
+\title{\bfseries 基于图结构与空间路由的细粒度面部动作单元表情生成方法}
+\author{作者：TODO \quad 单位：TODO}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.92\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{first1.jpg}
+  \end{subfigure}
+
+  \vspace{0.5em}
+  \begin{subfigure}{0.92\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/first2.jpg}
+  \end{subfigure}
+  % TODO: teaser caption
+\end{figure}
+
+\input{sections/abstract}
+\input{sections/introduction}
+\input{sections/related_work}
+\input{sections/method}
+\input{sections/experiments}
+\input{sections/conclusion}
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+
+\appendix
+\section{当前实验配置记录}
+
+\begin{table}[H]
+  \centering
+  \caption{当前已有实验配置。}
+  \label{tab:config}
+  \begin{tabular}{ll}
+    \toprule
+    项目 & 设置 \\
+    \midrule
+    Base model & Manojb/stable-diffusion-2-1-base \\
+    Checkpoint & 20000 steps \\
+    Prompt file & prompts\_handcrafted\_clean\_v2.txt \\
+    Number of prompts & 15 \\
+    Inference steps & 50 \\
+    Guidance scale & 7.5 \\
+    AU scale & 1.0 \\
+    Individual samples & 900 \\
+    Combination samples & 750 \\
+    Total conditional samples per model & 1650 \\
+    AU metric success count & 1650 \\
+    AU metric failure count & 0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{后续待补清单}
+
+\begin{enumerate}
+  \item 替换定性生成结果对比图。
+  \item 替换 AU 强度连续控制图。
+  \item 补充数据集规模、训练细节和硬件配置。
+  \item 将参考文献统一改成目标期刊或会议格式。
+\end{enumerate}
+
+\end{document}
